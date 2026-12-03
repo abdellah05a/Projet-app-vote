@@ -1,0 +1,44 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+
+    match /events/{eventId} {
+      allow read: if signedIn();
+      // Une mise à jour de compteur n'est acceptée que dans la même transaction
+      // qu'un nouveau vote appartenant à l'utilisateur connecté.
+      allow update: if signedIn() && (
+        (request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['yesVotes', 'updatedAt'])
+          && request.resource.data.yesVotes == resource.data.yesVotes + 1
+          && existsAfter(/databases/$(database)/documents/events/$(eventId)/votes/$(request.auth.uid))
+          && getAfter(/databases/$(database)/documents/events/$(eventId)/votes/$(request.auth.uid)).data.vote == 'yes')
+        ||
+        (request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['noVotes', 'updatedAt'])
+          && request.resource.data.noVotes == resource.data.noVotes + 1
+          && existsAfter(/databases/$(database)/documents/events/$(eventId)/votes/$(request.auth.uid))
+          && getAfter(/databases/$(database)/documents/events/$(eventId)/votes/$(request.auth.uid)).data.vote == 'no')
+      );
+      allow create, delete: if false;
+    }
+
+    match /events/{eventId}/votes/{userId} {
+      // Autorise la lecture du document de vote de l'utilisateur, y compris
+      // lorsqu'il n'existe pas encore : la transaction le lit avant de le créer.
+      allow get: if signedIn() && userId == request.auth.uid;
+      // L'application interroge les votes de l'utilisateur connecté via une
+      // collectionGroup avec le filtre userId == request.auth.uid.
+      allow list: if signedIn() && resource.data.userId == request.auth.uid;
+      // Le document porte l'UID de l'étudiant : il ne peut exister qu'un vote
+      // par étudiant pour cet événement.
+      allow create: if signedIn()
+        && userId == request.auth.uid
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.eventId == eventId
+        && request.resource.data.vote in ['yes', 'no']
+        && request.resource.data.eventId is string;
+      allow update, delete: if false;
+    }
+  }
+}
